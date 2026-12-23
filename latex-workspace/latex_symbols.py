@@ -1,4 +1,5 @@
 """Read local bibliography keys and labels without compiling or calling an AI API."""
+import hashlib
 import os
 from pathlib import Path
 import re
@@ -187,17 +188,20 @@ class CompletionIndex:
                     if stat.st_size > MAX_FILE or total + stat.st_size > 24 * 1024 * 1024:
                         warnings.append(relative + ': 파일 크기 제한으로 제외'); continue
                     total += stat.st_size
-                    signature = (project, relative, stat.st_mtime_ns, stat.st_size)
                     if relative in overlays:
                         content = overlays[relative]
                         parsed = bibliography(content, relative) if file.suffix.lower() == '.bib' else tex_symbols(content, relative)
-                    elif signature in self.cache:
-                        parsed = self.cache[signature]
                     else:
+                        # WSL can give two consecutive, same-size edits the same mtime.
                         content = file.read_text(encoding='utf-8', errors='replace')
-                        parsed = bibliography(content, relative) if file.suffix.lower() == '.bib' else tex_symbols(content, relative)
-                        self.cache = {key: value for key, value in self.cache.items() if key[:2] != signature[:2]}
-                        self.cache[signature] = parsed
+                        key = (project, relative)
+                        signature = hashlib.sha256(content.encode('utf-8')).digest()
+                        previous = self.cache.get(key)
+                        if previous and previous[0] == signature:
+                            parsed = previous[1]
+                        else:
+                            parsed = bibliography(content, relative) if file.suffix.lower() == '.bib' else tex_symbols(content, relative)
+                            self.cache[key] = (signature, parsed)
                     entries.extend(parsed)
                 except OSError:
                     warnings.append(relative + ': 읽을 수 없음')

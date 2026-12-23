@@ -1,6 +1,7 @@
 """Bibliography/label parsing, project boundaries, and unsaved completion buffers."""
 import importlib.util
 import json
+import os
 from pathlib import Path
 import threading
 import unittest
@@ -71,8 +72,11 @@ Escaped percent \% is text. \label{sec:percent}
 
     def test_cache_detects_edited_and_deleted_files(self):
         path=self.project/'refs.bib';path.write_text('@misc{old, title={Old title}}')
+        original = path.stat()
         self.assertIn('old',{item['key'] for item in self.workspace.completions.collect(self.key)['items']})
         path.write_text('@misc{new, title={New title}}')
+        # Simulate a same-length external edit within one filesystem clock tick.
+        os.utime(path, ns=(original.st_atime_ns, original.st_mtime_ns))
         keys={item['key'] for item in self.workspace.completions.collect(self.key)['items']}
         self.assertIn('new',keys);self.assertNotIn('old',keys)
         path.unlink()
