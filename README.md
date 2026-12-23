@@ -1,7 +1,9 @@
 # Folio · LaTeX Workspace
 
 LaTeX 소스를 편집하고 컴파일한 PDF를 확인하는 한국어 로컬 웹앱입니다.
-문장별 코멘트와 AI 교정 도우미를 제공합니다. 서버와 편집기 실행에는 Python 표준 라이브러리만 사용합니다.
+문장별 코멘트, AI 교정 도우미, 선택형 Codex 터미널을 제공합니다. 서버는 Python 표준 라이브러리로 실행됩니다.
+
+**[Windows·WSL에서 Local · Codex 설정하기](docs/local-codex.md)** · Ubuntu 설치, ChatGPT 로그인, 데모 실행, tmux 재연결, 오류 해결
 
 이 저장소에는 앱 코드, 테스트, 외부 라이브러리, 직접 작성한 합성 데모만 포함되어 있습니다.
 API 키, 실제 논문, 개인 설정, 채팅 기록, 코멘트 데이터, 백업, 생성된 PDF, 개인 화면 캡처는 포함하지 않습니다.
@@ -44,6 +46,7 @@ ssh -L 8765:127.0.0.1:8765 user@server
 - 마지막 컴파일 이후 삽입된 줄은 보정합니다. 새로 바뀐 문장이 PDF에 없으면 다시 컴파일해야 합니다. 빈 줄, 주석, 출력되지 않는 정의는 PDF 위치가 없을 수 있습니다.
 - 컴파일 오류에서 파일·줄 번호를 클릭해 이동할 수 있습니다. 실패하더라도 이전의 정상 PDF를 유지합니다.
 - 파일 트리·편집기·PDF 사이의 경계를 끌어 너비를 조절합니다. 작은 화면에서는 소스와 PDF를 위아래로 배치합니다.
+- 편집기 탭 오른쪽 **파일**과 **PDF** 버튼으로 각 패널을 접고 펼칩니다. 단축키는 각각 `Ctrl+Alt+1`, `Ctrl+Alt+2`입니다. 데스크톱에서는 너비와 표시 상태를 기억합니다.
 
 ## 화면 모드
 
@@ -80,9 +83,22 @@ ssh -L 8765:127.0.0.1:8765 user@server
 코멘트는 LaTeX 원문에 삽입하지 않고 서버의 별도 JSON에 저장합니다.
 원문이 수정·삭제되거나 위치가 모호하면 **원문 위치 확인 필요**로 표시하며 원래 인용문과 코멘트를 유지합니다.
 
-## AI 도우미
+## Local · Codex
 
-편집기 아래 **AI assistant → 설정(톱니바퀴)**에서 제공자와 API 키를 지정합니다.
+WSL Ubuntu 또는 Linux에서 tmux와 curl을 설치한 뒤 저장소 루트에서 실행합니다. [설정 가이드](docs/local-codex.md)에 Windows 실행 방법과 로그인 절차가 있습니다.
+
+```bash
+python3 latex-workspace/setup_codex.py
+python3 latex-workspace/server.py --root ./demo-paper --enable-codex
+```
+
+[Folio](http://127.0.0.1:8765/) 편집기 아래 **Local · Codex**를 누르면 프로젝트별 tmux 세션이 열립니다. `/`로 명령을, `@`로 파일을 검색합니다. 새로고침 후에도 실행 중인 세션에 다시 연결합니다.
+
+**Codex는 파일을 직접 수정할 수 있습니다.** 원본을 백업하고 사용하세요. 모델 서비스에 문서 내용이 전송될 수 있습니다. 이 기능은 기본적으로 꺼져 있습니다. 활성화하면 개인용 컴퓨터의 127.0.0.1에서만 사용하고 외부에 공유하지 마세요.
+
+## AI 교정
+
+편집기 아래 **AI 교정 → 설정(톱니바퀴)**에서 제공자와 API 키를 지정합니다.
 현재 파일의 저장 전 편집 내용, 커서, 선택 영역과 관련 대화가 선택한 제공자로 전달됩니다.
 수정안은 원문·수정문·이유를 확인한 뒤 **편집기에 적용**을 눌러 반영합니다.
 파일 읽기·검색·수정안 제안 도구를 사용하는 ReAct 방식이며 모델이 원문을 직접 덮어쓰지 않습니다.
@@ -144,7 +160,7 @@ EXAONE의 문맥 길이는 524,288 토큰 이내로 제한합니다.
 
 ## 의존성과 검증
 
-CodeMirror와 PDF.js를 라이선스와 함께 포함하므로 편집 중 CDN에 연결할 필요가 없습니다.
+CodeMirror, PDF.js, xterm.js를 라이선스와 함께 포함하므로 편집 중 CDN에 연결할 필요가 없습니다.
 브라우저 자산을 다시 받거나 선택적 TeX 패키지를 설치하려면 다음을 실행합니다.
 
 ```bash
@@ -172,6 +188,7 @@ python latex-workspace/tests/browser_completion_check.py
 python latex-workspace/tests/browser_theme_check.py
 ```
 
+Codex와 패널을 함께 검사하려면 Node.js의 `playwright-core`와 Chromium을 준비한 뒤 `python latex-workspace/tests/browser_codex_check.py`를 실행합니다. Python에 ReportLab이 있으면 임시 PDF의 페이지 유지도 검사합니다.
 설치된 Chromium 경로는 `FOLIO_BROWSER` 환경변수로 지정할 수 있습니다.
 생성된 스크린샷과 테스트 산출물도 Git에서 제외합니다.
 
