@@ -2,6 +2,11 @@
 /*
 !/.gitignore
 !/README.md
+!/docs/
+/docs/*
+!/docs/local-codex.md
+!/Folio.cmd
+!/Folio-Codex-Setup.cmd
 !/VENDOR_NOTICES.md
 !/requirements-dev.txt
 !/latex-workspace/

@@ -142,7 +142,7 @@ function renderTree() {
         if (folder) {
           if (state.openFolders.has(item.path)) state.openFolders.delete(item.path); else state.openFolders.add(item.path);
           remember('folders:' + state.project.id, [...state.openFolders]); renderTree();
-        } else { document.body.classList.remove('mobile-sidebar'); openFile(item.path).catch(error => toast(error.message, true)); }
+        } else { if (mobile.matches) showFiles(false); openFile(item.path).catch(error => toast(error.message, true)); }
       });
       $('file-tree').append(row);
       if (expanded) render(item.children, depth + 1, parentMatches || item.path.toLowerCase().includes(filter));
@@ -158,6 +158,50 @@ async function refreshTree() {
   const result = await api(query('/api/tree', { project: key }));
   if (state.project.id !== key) return;
   state.tree = result.tree; renderTree(); completion.invalidate();
+}
+
+function replaceFromDisk(doc, result) {
+  const active = state.current === doc.path, scroll = active && editor.getScrollInfo();
+  const selections = doc.cm.listSelections();
+  const cm = new CodeMirror.Doc(result.content, /\.(tex|sty)$/.test(doc.path) ? 'stex' : null);
+  cm.setSelections(selections);
+  Object.assign(doc, { cm, revision: result.revision, savedContent: result.content, dirty: false, saveError: null });
+  if (active) {
+    editor.swapDoc(cm);
+    editor.scrollTo(scroll.left, scroll.top);
+    updateCursor();
+  }
+}
+
+let syncing = false;
+async function syncProject(project, force = false) {
+  if (syncing || state.switching || state.project?.id !== project) return;
+  syncing = true;
+  try {
+    const {tree} = await api(query('/api/tree', {project}));
+    if (state.project?.id !== project) return;
+    const changed = JSON.stringify(tree) !== JSON.stringify(state.tree);
+    if (!changed && !force) return;
+    const files = new Set(allFiles(tree).map(entry => entry.path));
+    const updated = [];
+    for (const doc of state.docs.values()) {
+      if (doc.project !== project || !files.has(doc.path) || doc.dirty || doc.saving || doc.saveError) continue;
+      const revision = doc.revision;
+      const result = await api(query('/api/file', {project, path: doc.path}));
+      // The user may start editing, save, close a tab or switch projects during the read.
+      if (state.docs.get(doc.path) !== doc || doc.revision !== revision || doc.dirty || doc.saving ||
+          doc.saveError || revision === result.revision) continue;
+      replaceFromDisk(doc, result);
+      updated.push(doc.path);
+    }
+    if (state.project?.id !== project) return;
+    state.tree = tree; renderTree(); completion.invalidate();
+    if (updated.length) {
+      renderTabs(); updateSaveState(); comments.refresh();
+      toast('외부 변경 반영 · ' + updated.join(', '));
+    }
+    if (changed && $('auto-compile').checked) scheduleCompile();
+  } finally { syncing = false; }
 }
 function renderTabs() {
   $('tabs').replaceChildren();
@@ -218,6 +262,7 @@ async function navigateToPDF(position = editor.getCursor()) {
   const target = await api('/api/pdf-location', {method: 'POST', body: JSON.stringify({project, path, version,
     line: position.line + 1, column: position.ch + 1, content: doc.cm.getValue()})});
   if (sequence !== pdfJumpSequence || state.project?.id !== project || state.current !== path || new URL(preview.documentURL, location.href).searchParams.get('v') !== version) return;
+  if ($('preview-panel').hidden) showPDF(true);
   await preview.reveal(target);
   toast(`PDF ${target.page}페이지의 해당 위치로 이동했습니다.${target.source_changed ? ' 마지막 컴파일 기준입니다.' : ''}`);
 }
@@ -312,6 +357,7 @@ async function selectProject(project) {
     preview.clear();
     $('pdf-container').innerHTML = '<div class="pdf-empty"><div class="empty-document">' + icon('file') + '</div><h2>글이 논문이 되는 곳</h2><p>컴파일하면 완성된 PDF가 여기에 표시됩니다.</p><span>Ctrl / ⌘ + Enter로 컴파일</span></div>';
     state.project = project; state.docs.clear(); state.current = null; state.job = null; state.compileAgain = false; openSequence++;
+    window.dispatchEvent(new Event('folio:editor-context'));
     comments.reset();completion.invalidate();++pdfJumpSequence;
     state.openFolders = new Set(recall('folders:' + project.id, []));
     $('project-title').textContent = project.title; $('project-picker').title = project.name;
@@ -423,7 +469,36 @@ function renderDiagnostics(job) {
   }
 }
 function setLogTab(raw) { $('raw-log').hidden = !raw; $('diagnostics').hidden = raw; $('raw-log-tab').classList.toggle('active', raw); $('diagnostics-tab').classList.toggle('active', !raw); }
-function focusFiles() { if (window.innerWidth <= 640) document.body.classList.add('mobile-sidebar'); else document.body.classList.remove('sidebar-hidden'); $('file-search').focus(); $('file-search').select(); }
+const mobile = matchMedia('(max-width: 640px)');
+function setPaneButton(id, label, open, shortcut) {
+  const button = $(id);
+  button.setAttribute('aria-expanded', String(open));
+  button.setAttribute('aria-label', label + (open ? ' 접기' : ' 펼치기'));
+  button.title = button.getAttribute('aria-label') + ' · Ctrl+Alt+' + shortcut;
+}
+function showFiles(open) {
+  document.body.classList.toggle('mobile-sidebar', mobile.matches && open);
+  document.body.classList.toggle('sidebar-hidden', !mobile.matches && !open);
+  if (!mobile.matches) remember('files-open', open);
+  setPaneButton('toggle-sidebar', '파일 트리', open, 1);
+}
+function showPDF(open) {
+  $('preview-panel').hidden = document.querySelector('.editor-resizer').hidden = !open;
+  $('workspace').classList.toggle('pdf-hidden', !open);
+  setPaneButton('toggle-pdf', 'PDF 미리보기', open, 2);
+  remember('pdf-open', open);
+}
+function focusFiles() { showFiles(true); $('file-search').focus(); $('file-search').select(); }
+function restoreFiles() { showFiles(!mobile.matches && recall('files-open', true)); }
+restoreFiles();
+mobile.addEventListener('change', restoreFiles);
+showPDF(recall('pdf-open', true));
+document.addEventListener('pointerdown', event => {
+  if (document.body.classList.contains('mobile-sidebar') && !event.target.closest('#sidebar,#toggle-sidebar')) showFiles(false);
+});
+for (const [label, key] of [['파일 트리 접기·펼치기', '1'], ['PDF 접기·펼치기', '2']]) {
+  $('shortcuts-dialog').insertAdjacentHTML('beforeend', `<div class="shortcut-row"><span>${label}</span><kbd>Ctrl + Alt + ${key}</kbd></div>`);
+}
 
 let conflictingDoc;
 function showConflict(doc) {
@@ -440,15 +515,14 @@ $('reload-conflict').addEventListener('click', async () => {
   try {
     const result = await api(query('/api/file', { project: doc.project, path: doc.path }));
     remember(`recovered:${doc.project}:${doc.path}:${Date.now()}`, doc.cm.getValue());
-    Object.assign(doc, { cm: new CodeMirror.Doc(result.content, /\.(tex|sty)$/.test(doc.path) ? 'stex' : null), revision: result.revision, savedContent: result.content, dirty: false, saveError: null });
+    replaceFromDisk(doc, result);
     rememberDraft(doc);
-    if (state.current === doc.path) { editor.swapDoc(doc.cm); editor.refresh(); updateCursor(); }
     renderTabs(); updateSaveState(); $('conflict-dialog').close(); toast('디스크의 최신 파일을 불러왔습니다.');
   } catch (error) { toast(error.message, true); }
 });
 
 $('file-search').addEventListener('input', renderTree);
-$('refresh-tree').addEventListener('click', () => refreshTree().catch(error => toast(error.message, true)));
+$('refresh-tree').addEventListener('click', () => syncProject(state.project?.id, true).catch(error => toast(error.message, true)));
 $('compile').addEventListener('click', () => compile());
 $('editor-find').addEventListener('click', () => { editor.focus(); CodeMirror.commands.find(editor); });
 $('project-picker').addEventListener('click', async () => {
@@ -466,7 +540,8 @@ $('show-logs').addEventListener('click', () => $('logs-panel').hidden = !$('logs
 $('close-logs').addEventListener('click', () => $('logs-panel').hidden = true);
 $('raw-log-tab').addEventListener('click', () => setLogTab(true)); $('diagnostics-tab').addEventListener('click', () => setLogTab(false));
 $('shortcuts').addEventListener('click', () => $('shortcuts-dialog').showModal());
-$('toggle-sidebar').addEventListener('click', () => document.body.classList.toggle(window.innerWidth <= 640 ? 'mobile-sidebar' : 'sidebar-hidden'));
+$('toggle-sidebar').addEventListener('click', () => showFiles($('toggle-sidebar').getAttribute('aria-expanded') !== 'true'));
+$('toggle-pdf').addEventListener('click', () => showPDF($('preview-panel').hidden));
 $('popout').addEventListener('click', () => {
   if (!state.project) return;
   const popup = window.open(query('/viewer', { project: state.project.id }), 'folio-pdf-' + state.project.id, 'popup,width=950,height=1000');
@@ -477,7 +552,11 @@ $('auto-compile').addEventListener('change', () => { remember('auto-compile', $(
 document.querySelectorAll('.dialog-close').forEach(button => button.addEventListener('click', () => button.closest('dialog').close()));
 document.querySelectorAll('dialog').forEach(dialog => dialog.addEventListener('click', event => { if (event.target === dialog) { const r = dialog.getBoundingClientRect(); if (event.clientX < r.left || event.clientX > r.right || event.clientY < r.top || event.clientY > r.bottom) dialog.close(); } }));
 window.addEventListener('keydown', event => {
-  if (event.defaultPrevented) return;
+  if (event.defaultPrevented || event.target.closest?.('#codex-terminal')) return;
+  if (event.key === 'Escape' && document.body.classList.contains('mobile-sidebar')) showFiles(false);
+  if (event.ctrlKey && event.altKey && ['1','2'].includes(event.key) && !document.querySelector('dialog[open]')) {
+    event.preventDefault(); $(event.key === '1' ? 'toggle-sidebar' : 'toggle-pdf').click(); return;
+  }
   if (!(event.ctrlKey || event.metaKey)) return;
   if (['s', 'p', 'Enter'].includes(event.key)) {
     event.preventDefault(); if (event.key === 's') saveAll().catch(error => toast(error.message, true)); else if (event.key === 'p') focusFiles(); else compile();
@@ -510,7 +589,7 @@ function setupResizer(selector, kind) {
   });
 }
 setupResizer('.sidebar-resizer', 'sidebar'); setupResizer('.editor-resizer', 'editor');
-const width = recall('sidebar-width', null); if (width && window.innerWidth > 800) document.documentElement.style.setProperty('--sidebar-width', width + 'px');
+const width = recall('sidebar-width', null); if (width) document.documentElement.style.setProperty('--sidebar-width', width + 'px');
 const ratio = recall('editor-fr', null); if (ratio) document.documentElement.style.setProperty('--editor-fr', ratio);
 
 async function boot() {
@@ -526,6 +605,8 @@ async function boot() {
   } catch (error) { toast(error.message, true); $('project-title').textContent = '프로젝트 연결 오류'; }
 }
 window.folioAssistant = {
+  saveAll, syncProject, toast,
+  getProject: () => state.project?.id,
   getContext() {
     const doc = state.docs.get(state.current);
     const selection = doc ? editor.getSelection() : '';

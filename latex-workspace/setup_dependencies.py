@@ -19,6 +19,8 @@ PACKAGES = {
         'addon/edit/matchbrackets.js', 'addon/edit/closebrackets.js', 'addon/search/searchcursor.js',
         'addon/search/search.js', 'addon/dialog/dialog.js', 'addon/dialog/dialog.css', 'LICENSE']),
     'pdfjs-dist': ('4.10.38', ['build/pdf.mjs', 'build/pdf.worker.mjs', 'LICENSE']),
+    '@xterm/xterm': ('6.0.0', ['lib/xterm.js', 'css/xterm.css', 'LICENSE']),
+    '@xterm/addon-fit': ('0.11.0', ['lib/addon-fit.js', 'LICENSE']),
 }
 
 

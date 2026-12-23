@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import base64
 import difflib
 import hashlib
 import json
@@ -28,6 +29,7 @@ if str(APP) not in sys.path:
 from ai_assistant import AIAssistant, AssistantError
 from sentence_comments import SentenceComments
 from latex_symbols import CompletionIndex
+from codex_terminal import CodexTerminal
 TEXT_EXTENSIONS = {'.tex', '.bib', '.sty', '.cls', '.bst', '.txt', '.md', '.csv', '.json', '.yaml', '.yml', '.cfg', '.def', '.clo'}
 IGNORED = {'.git', '__pycache__', 'node_modules', 'latex-workspace', 'tests'}
 ENGINES = {'pdflatex': '-pdf', 'lualatex': '-lualatex', 'xelatex': '-xelatex'}
@@ -52,7 +54,7 @@ def write_json(path, value):
 class Workspace:
     def __init__(self, root, ai_config_path=None):
         self.root = Path(root).resolve()
-        self.state = self.root / '.latex-workspace'
+        self.state = Path(os.environ.get('FOLIO_STATE_DIR', self.root / '.latex-workspace'))
         self.state.mkdir(exist_ok=True)
         self.lock = threading.RLock()
         self.projects = {}
@@ -140,7 +142,8 @@ class Workspace:
                     entry['children'] = walk(path)
                 else:
                     entry['editable'] = path.suffix.lower() in TEXT_EXTENSIONS
-                    entry['size'] = path.stat().st_size
+                    stat = path.stat()
+                    entry.update(size=stat.st_size, modified=str(stat.st_mtime_ns))
                 items.append(entry)
             return items
         return walk(root)
@@ -176,13 +179,18 @@ class Workspace:
             path = self.safe_path(key, relative)
             backup = self.state / 'backups' / key / relative
             backup.mkdir(parents=True, exist_ok=True)
-            (backup / f'{time.time_ns()}.bak').write_text(previous['content'], encoding='utf-8')
+            (backup / f'{time.time_ns()}.bak').write_bytes(previous['content'].encode('utf-8'))
             for old in sorted(backup.glob('*.bak'))[:-30]:
                 old.unlink()
             temp = path.with_name('.' + path.name + '.' + uuid.uuid4().hex + '.tmp')
-            temp.write_bytes(encoded)
-            temp.chmod(path.stat().st_mode)
-            temp.replace(path)
+            try:
+                temp.write_bytes(encoded)
+                temp.chmod(path.stat().st_mode)
+                if digest(path.read_bytes()) != previous['revision']:
+                    raise APIError('저장하는 동안 파일이 외부에서 변경되었습니다.', 409)
+                temp.replace(path)
+            finally:
+                temp.unlink(missing_ok=True)
             return {'revision': digest(encoded), 'saved_at': time.time()}
 
     def create_entry(self, data):
@@ -569,6 +577,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header('Content-Type', mime)
         self.send_header('Content-Length', str(len(data)))
         self.send_header('X-Content-Type-Options', 'nosniff')
+        self.send_header('X-Frame-Options', 'SAMEORIGIN')
         self.send_header('Cache-Control', 'no-cache')
         if download:
             self.send_header('Content-Disposition', 'attachment; filename="document.pdf"')
@@ -581,7 +590,8 @@ class Handler(BaseHTTPRequestHandler):
             query = {key: value[0] for key, value in parse_qs(url.query).items()}
             route = url.path
             if route == '/api/projects':
-                self.respond({'projects': self.workspace.discover(), 'engines': [e for e in ENGINES if shutil.which(e)], 'workspace': str(self.workspace.root)})
+                self.respond({'projects': self.workspace.discover(), 'engines': [e for e in ENGINES if shutil.which(e)],
+                              'workspace': str(self.workspace.root), 'codex_enabled': bool(getattr(self.server, 'codex', None))})
             elif route == '/api/tree':
                 self.respond({'tree': self.workspace.tree(query.get('project'))})
             elif route == '/api/file':
@@ -619,7 +629,7 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_file(path, 'text/javascript; charset=utf-8' if path.suffix in ('.js', '.mjs') else None)
         except (APIError, AssistantError) as exc:
             self.respond({'error': exc.message}, exc.status)
-        except (BrokenPipeError, ConnectionResetError):
+        except ConnectionError:
             pass
         except Exception as exc:
             self.respond({'error': str(exc)}, 500)
@@ -647,6 +657,41 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         self.mutate()
 
+    def codex_request(self, route, data):
+        terminal = getattr(self.server, 'codex', None)
+        host = self.headers.get('Host')
+        port = self.server.server_port
+        hosts = {f'127.0.0.1:{port}', f'localhost:{port}'}
+        if port == 80:
+            hosts.update(('127.0.0.1', 'localhost'))
+        if (self.server.server_address[0] != '127.0.0.1' or self.client_address[0] != '127.0.0.1'
+                or host not in hosts or self.headers.get('Origin') != 'http://' + host
+                or self.headers.get('X-Folio-Terminal') != '1'):
+            raise APIError('이 컴퓨터의 Folio 화면에서만 터미널에 연결할 수 있습니다.', 403)
+        if terminal is None:
+            raise APIError('Folio.cmd로 다시 시작하거나 WSL 서버에 --enable-codex 옵션을 추가하세요.', 403)
+        if route != '/api/codex/connect':
+            return self.respond(terminal.control(route.rsplit('/', 1)[1], data))
+        client = terminal.connect(data)
+        try:
+            self.send_response(200)
+            self.send_header('Content-Type', 'application/octet-stream')
+            self.send_header('X-Content-Type-Options', 'nosniff')
+            self.send_header('X-Folio-Key', client.key)
+            self.send_header('X-Folio-Socket', client.command[2])
+            self.send_header('Cache-Control', 'no-store, no-transform')
+            self.send_header('Connection', 'close')
+            self.end_headers()
+            self.close_connection = True
+            self.connection.settimeout(15)
+            self.wfile.write(b'\n')
+            for chunk in client.output():
+                self.wfile.write(base64.b64encode(chunk) + b'\n')
+        except OSError:
+            pass
+        finally:
+            terminal.release(client)
+
     def do_PUT(self):
         self.mutate()
 
@@ -668,6 +713,8 @@ class Handler(BaseHTTPRequestHandler):
             if not isinstance(data, dict):
                 raise APIError('JSON 객체가 필요합니다.')
             route = urlparse(self.path).path
+            if self.command == 'POST' and route in ('/api/codex/connect', '/api/codex/input', '/api/codex/stop'):
+                return self.codex_request(route, data)
             if route == '/api/file' and self.command == 'PUT':
                 result = self.workspace.save_file(data)
             elif route == '/api/entry' and self.command == 'POST':
@@ -697,7 +744,7 @@ class Handler(BaseHTTPRequestHandler):
             self.respond({'error': exc.message}, exc.status)
         except (ValueError, TypeError):
             self.respond({'error': '요청 형식이 올바르지 않습니다.'}, 400)
-        except (BrokenPipeError, ConnectionResetError):
+        except ConnectionError:
             pass
         except Exception as exc:
             self.respond({'error': str(exc)}, 500)
@@ -711,9 +758,14 @@ def main():
     parser.add_argument('--ai-config', type=Path, default=APP / 'ai_config.json')
     parser.add_argument('--ai-port', type=int)
     parser.add_argument('--ai-model')
+    parser.add_argument('--enable-codex', action='store_true', help='개인용 로컬 Codex 터미널 활성화 (127.0.0.1)')
     args = parser.parse_args()
+    if args.enable_codex and args.host not in ('localhost', '127.0.0.1'):
+        parser.error('--enable-codex requires --host 127.0.0.1')
     server = ThreadingHTTPServer((args.host, args.port), Handler)
     server.workspace = Workspace(args.root, ai_config_path=args.ai_config)
+    if args.enable_codex:
+        server.codex = CodexTerminal(server.workspace, APIError)
     if args.ai_port is not None or args.ai_model is not None:
         overrides = {}
         if args.ai_port is not None:

@@ -1,9 +1,22 @@
+import { CodexTerminal } from '/codex-terminal.js';
+
 const $ = id => document.getElementById(id);
 const root = $('ai-assistant');
 const state = { project: null, session: null, run: null, busy: false, epoch: 0, settings: null, applying: null, feed: null };
 const icon = name => `<svg class="icon"><use href="#i-${name}"/></svg>`;
-root.innerHTML = `<div class="ai-heading"><span class="ai-spark">✦</span><strong>AI assistant</strong><span class="ai-react-label">ReAct</span><span class="ai-heading-spacer"></span><button id="ai-new" class="icon-button" title="새 대화" aria-label="AI 새 대화">${icon('plus')}</button><button id="ai-settings" class="icon-button" title="모델·문맥 설정" aria-label="AI 설정">${icon('settings')}</button><button id="ai-toggle" class="icon-button" title="AI 패널 접기" aria-label="AI 패널 접기/펼치기">${icon('down')}</button></div>
+root.innerHTML = `<div class="ai-heading"><span class="ai-spark">✦</span><div class="assistant-modes" role="group" aria-label="AI 도구">
+  <button id="mode-chat" aria-pressed="true" title="AI assistant · 교정 제안">AI 교정</button>
+  <button id="mode-codex" aria-pressed="false" title="이 프로젝트에서 Codex CLI 실행 · 파일이 직접 변경될 수 있습니다">Local · Codex</button>
+</div><span class="ai-heading-spacer"></span><button id="ai-new" class="icon-button" title="새 대화" aria-label="AI 새 대화">${icon('plus')}</button><button id="ai-settings" class="icon-button" title="모델·문맥 설정" aria-label="AI 설정">${icon('settings')}</button><button id="ai-toggle" class="icon-button" title="AI 패널 접기" aria-label="AI 패널 접기/펼치기">${icon('down')}</button></div>
 <div class="ai-content"><div class="ai-context-bar"><span class="dot"></span><span id="ai-context">현재 파일을 선택해 주세요</span><span id="ai-model" title="모델 연결 확인 중">연결 확인 중…</span></div><div id="ai-messages" class="ai-messages" role="log" aria-label="AI 대화"></div><div id="ai-progress" class="ai-progress" hidden><span class="ai-pulse"></span><span id="ai-stage">준비 중…</span></div><div id="ai-error" class="ai-error" role="status" hidden></div><div class="ai-compose"><textarea id="ai-input" rows="2" maxlength="20000" placeholder="이 문장을 더 명확하게 고쳐줘…" aria-label="AI에게 교정 요청"></textarea><button id="ai-send" class="ai-send" title="보내기" aria-label="AI 메시지 보내기">↑</button></div><div class="ai-bottom"><span id="ai-memory">현재 파일 자동 첨부</span><span>Enter 전송 · Shift+Enter 줄바꿈</span></div></div>`;
+const terminal = new CodexTerminal(root);
+function chooseMode(codex, start = false) {
+  localSet('mode', codex ? 'codex' : 'chat');
+  if (start) setCollapsed(false);
+  terminal.setMode(codex, start);
+}
+$('mode-chat').onclick = () => chooseMode(false, true);
+$('mode-codex').onclick = () => chooseMode(true, true);
 const dialog = document.createElement('dialog');
 dialog.id = 'ai-settings-dialog';
 dialog.innerHTML = `<div class="dialog-heading"><div><span class="eyebrow">LOCAL VLLM · REACT AGENT</span><h2>AI 설정</h2></div><button id="ai-settings-close" class="icon-button" aria-label="AI 설정 닫기">${icon('close')}</button></div><form id="ai-settings-form"><div class="ai-settings-grid"><label class="field">vLLM 포트<input id="ai-port" type="number" min="1" max="65535" required></label><label class="field">문맥 길이 (0 = 서버 자동)<input id="ai-window" type="number" min="0" step="1" required></label></div><label class="field">모델 이름<input id="ai-model-input" required autocomplete="off"></label><div class="ai-settings-grid"><label class="field">최대 출력 토큰<input id="ai-output" type="number" min="128" max="32768" required></label><label class="field">자동 압축 시작 (%)<input id="ai-threshold" type="number" min="50" max="95" required></label></div><p id="ai-connection" class="field-help"></p><p class="field-help">이전 대화는 요약하고, 전체 채팅 기록은 보관합니다. 현재 파일이 너무 크면 커서 주변을 전달하고 도구로 필요한 부분을 읽습니다.</p><div class="ai-config-path"><span>수정 가능한 시스템 프롬프트</span><code id="ai-prompt-path"></code><span>서버 설정 파일</span><code id="ai-config-path"></code></div><p id="ai-settings-error" class="form-error"></p><button class="button primary full-width" type="submit">저장하고 연결 확인</button></form>`;
@@ -19,13 +32,27 @@ $('ai-settings-form').insertBefore(thinkingFields, $('ai-connection'));
 $('ai-output').closest('label').firstChild.textContent = '전체 출력 한도 (추론 + 답변)';
 dialog.querySelector('.eyebrow').textContent = 'MODEL CONNECTION · REACT AGENT';
 const providerField = document.createElement('label'); providerField.className = 'field';
-providerField.innerHTML = 'API 제공자<select id="ai-provider"><option value="local">Localhost · vLLM</option><option value="openai">OpenAI</option><option value="exaone">EXAONE · K-EXAONE 2.5</option></select>';
+providerField.innerHTML = 'AI 도구<select id="ai-provider"><option value="codex">Local · Codex (tmux)</option><option value="local">Localhost · vLLM</option><option value="openai">OpenAI</option><option value="exaone">EXAONE · K-EXAONE 2.5</option></select>';
 $('ai-settings-form').prepend(providerField);
 const openaiFields = document.createElement('div'); openaiFields.id = 'ai-openai-fields'; openaiFields.hidden = true;
 openaiFields.innerHTML = '<label class="field"><span id="ai-url-label">OpenAI API URL</span><input id="ai-base-url" type="url" placeholder="https://api.openai.com/v1" autocomplete="off"></label><label class="field"><span id="ai-key-label">OpenAI API 키</span><input id="ai-api-key" type="password" autocomplete="off" placeholder="서버의 OPENAI_API_KEY도 사용할 수 있습니다"></label><p id="ai-key-help" class="field-help"></p><label class="ai-stream-field"><input id="ai-clear-key" type="checkbox"> 서버에 저장한 API 키 삭제</label>';
 $('ai-settings-form').insertBefore(openaiFields, $('ai-model-input').closest('label'));
 const providerHelp = document.createElement('p'); providerHelp.id = 'ai-provider-help'; providerHelp.className = 'field-help';
 $('ai-settings-form').insertBefore(providerHelp, $('ai-connection'));
+const apiFields = document.createElement('fieldset');
+apiFields.className = 'api-fields';
+const settingsForm = $('ai-settings-form');
+while (providerField.nextElementSibling !== $('ai-settings-error')) apiFields.append(providerField.nextElementSibling);
+providerField.after(apiFields);
+const codexHelp = node('p', 'dialog-description', 'WSL Ubuntu에서 로그인한 Codex CLI를 이 프로젝트 폴더에서 실행합니다. 요청에 따라 원본 파일이 변경되고 Codex의 모델로 내용이 전송될 수 있습니다. 계정, 모델, 승인 설정은 터미널에서 확인하세요. 기존 API 설정은 유지됩니다.');
+apiFields.after(codexHelp);
+function settingsMode(codex) {
+  apiFields.disabled = apiFields.hidden = codex;
+  codexHelp.hidden = !codex;
+  settingsForm.querySelector('button[type=submit]').textContent = codex ? 'Codex 열기' : '저장하고 연결 확인';
+  dialog.querySelector('.eyebrow').textContent = codex ? 'CODEX CLI · TMUX' : 'MODEL CONNECTION · REACT AGENT';
+}
+settingsMode(false);
 let displayedProvider = 'local';
 let providerDrafts = {};
 function renderProviderFields(provider, model, level) {
@@ -57,6 +84,9 @@ $('ai-provider').addEventListener('change', () => {
   // Never carry a credential typed for one provider into a different provider.
   $('ai-api-key').value = ''; $('ai-clear-key').checked = false;
   const provider = $('ai-provider').value, config = state.settings?.config || {}, saved = providerDrafts[provider];
+  settingsMode(provider === 'codex');
+  $('ai-settings-error').textContent = '';
+  if (provider === 'codex') return;
   const model = provider === 'exaone' ? config.exaone_model || 'k-exaone_v2.5' : provider === 'openai' ? config.openai_model || 'gpt-6-luna' : config.model || '';
   const level = provider === 'exaone' ? config.exaone_reasoning_effort || 'high' : provider === 'openai' ? config.openai_reasoning_effort : config.thinking_level;
   renderProviderFields(provider, saved?.model || model, saved?.level || level);
@@ -172,6 +202,7 @@ function editorChanged() {
   metadataFrame = requestAnimationFrame(async () => {
     const context = window.folioAssistant?.getContext();
     if (!context) return;
+    terminal.context(context);
     $('ai-context').textContent = context.path ? context.path + (context.selection.text ? ` · ${context.selection.start_line}–${context.selection.end_line}행 선택` : '') : '파일을 선택하면 자동으로 문맥에 포함합니다';
     $('ai-context').title = context.path || '';
     if (context.project && context.project !== state.project) {
@@ -258,9 +289,16 @@ $('ai-send').addEventListener('click', send);
 $('ai-input').addEventListener('keydown', event => { if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) { event.preventDefault(); if (!state.busy && !state.applying) send(); } });
 $('ai-input').addEventListener('input', () => { if (state.project) localSet('draft:' + state.project, $('ai-input').value); });
 $('ai-new').addEventListener('click', () => { if (!state.busy) { state.run = null; error(''); loadSession(null).catch(exception => error(exception.message)); } });
-function setCollapsed(collapsed) { root.classList.toggle('ai-collapsed', collapsed); $('ai-resizer').hidden = collapsed; localSet('collapsed', collapsed ? '1' : '0'); }
+function setCollapsed(collapsed) {
+  root.classList.toggle('ai-collapsed', collapsed);
+  $('ai-toggle').setAttribute('aria-expanded', String(!collapsed));
+  $('ai-toggle').title = collapsed ? 'AI 패널 펼치기' : 'AI 패널 접기';
+  $('ai-resizer').hidden = collapsed;
+  localSet('collapsed', collapsed ? '1' : '0');
+}
 $('ai-toggle').addEventListener('click', () => setCollapsed(!root.classList.contains('ai-collapsed')));
 setCollapsed(localGet('collapsed') === '1');
+if (localGet('mode') === 'codex') terminal.setMode(true);
 function updateSettings(result) {
   state.settings = result; const config = result.config;
   const model = result.active_model || config.model;
@@ -320,6 +358,8 @@ $('ai-settings').addEventListener('click', async () => {
     const cloud = $('ai-provider').value !== 'local';
     $('ai-port').disabled = cloud; for (const field of openaiFields.querySelectorAll('input')) field.disabled = !cloud;
     updateThinkingControls();
+    if (terminal.enabled) $('ai-provider').value = 'codex';
+    settingsMode(terminal.enabled);
   }
 });
 $('ai-settings-close').addEventListener('click', () => dialog.close());
@@ -328,6 +368,7 @@ $('ai-settings-form').addEventListener('submit', async event => {
   event.preventDefault(); const button = event.submitter; button.disabled = true;
   try {
     const provider = $('ai-provider').value, cloud = provider !== 'local', openai = provider === 'openai', exaone = provider === 'exaone';
+    if (provider === 'codex') { dialog.close(); chooseMode(true, true); return; }
     const result = await api('/api/ai/config', { provider, port: Number($('ai-port').value), model: $('ai-model-input').value.trim(),
       ...(openai ? { openai_base_url: $('ai-base-url').value.trim(), openai_reasoning_effort: $('ai-thinking-level').value } : {}),
       ...(exaone ? { exaone_reasoning_effort: $('ai-thinking-level').value } : {}),
@@ -337,7 +378,7 @@ $('ai-settings-form').addEventListener('submit', async event => {
       thinking_token_budget: Number($('ai-thinking-budget').value || state.settings?.config.thinking_token_budget || 1024),
       ...(cloud && $('ai-api-key').value ? { api_key: $('ai-api-key').value } : {}), ...(cloud && $('ai-clear-key').checked ? { clear_api_key: true } : {}) }, 'PUT');
     updateSettings(result); $('ai-settings-error').textContent = result.connected ? '' : result.error;
-    if (result.connected) dialog.close();
+    if (result.connected) { dialog.close(); chooseMode(false, true); }
   } catch (exception) { $('ai-settings-error').textContent = exception.message; }
   finally { button.disabled = false; }
 });

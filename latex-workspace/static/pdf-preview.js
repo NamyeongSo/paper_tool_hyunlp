@@ -13,6 +13,8 @@ export class PDFPreview {
     this.rendering = new Set();
     this.tasks = new Set();
     container.addEventListener('scroll', () => this.updatePage(), { passive: true });
+    container.addEventListener('scrollend', () => { this.targetPage = null; this.updatePage(); });
+    container.addEventListener('wheel', () => { this.targetPage = null; }, { passive: true });
     container.addEventListener('dblclick', event => this.locateSource(event));
     container.title = '텍스트를 더블클릭하면 대응하는 LaTeX 소스로 이동합니다';
     controls.previous?.addEventListener('click', () => this.go(this.page - 1));
@@ -25,12 +27,15 @@ export class PDFPreview {
     let timeout;
     this.resizeObserver = new ResizeObserver(() => {
       clearTimeout(timeout);
-      timeout = setTimeout(() => { if (this.document && this.zoom === 'fit') this.layout(); }, 180);
+      timeout = setTimeout(() => {
+        if (this.document && container.clientWidth && this.zoom === 'fit' && container.clientWidth !== this.layoutWidth) this.layout();
+      }, 180);
     });
     this.resizeObserver.observe(container);
   }
 
   clear() {
+    this.targetPage = null;
     this.loadSequence = (this.loadSequence || 0) + 1;
     ++this.generation;
     this.observer?.disconnect();
@@ -45,6 +50,7 @@ export class PDFPreview {
 
   async load(url) {
     if (this.url === url && this.document) return;
+    this.targetPage = null;
     const request = this.loadSequence = (this.loadSequence || 0) + 1;
     ++this.generation;
     this.url = url;
@@ -69,13 +75,15 @@ export class PDFPreview {
     if (!this.document) return;
     const document = this.document;
     const generation = ++this.generation;
-    const currentPage = this.lastLocation?.page || this.page;
     this.observer?.disconnect();
     for (const task of this.tasks) task.cancel();
     this.tasks.clear();
     this.rendering.clear();
     const first = await document.getPage(1);
     if (generation !== this.generation) return;
+    // A resize can finish while a smooth page jump is still in flight.
+    const currentPage = this.lastLocation?.page || this.targetPage || this.page;
+    this.layoutWidth = this.container.clientWidth;
     const natural = first.getViewport({ scale: 1 });
     const padding = parseFloat(getComputedStyle(this.container).paddingLeft) * 2;
     this.scale = this.zoom === 'fit' ? Math.max(0.25, (this.container.clientWidth - padding - 4) / natural.width) : Number(this.zoom);
@@ -168,7 +176,12 @@ export class PDFPreview {
     if (!this.document || !this.shells?.length) return;
     number = Math.max(1, Math.min(this.document.numPages, number || 1));
     const shell = this.shells[number - 1];
-    this.container.scrollTo({ top: shell.offsetTop - this.container.offsetTop - 24, behavior: smooth ? 'smooth' : 'instant' });
+    this.targetPage = smooth ? number : null;
+    clearTimeout(this.targetTimer);
+    if (smooth) this.targetTimer = setTimeout(() => { this.targetPage = null; }, 1200);
+    const top = shell.getBoundingClientRect().top - this.container.getBoundingClientRect().top +
+      this.container.scrollTop - parseFloat(getComputedStyle(this.container).paddingTop);
+    this.container.scrollTo({ top, behavior: smooth ? 'smooth' : 'instant' });
     this.page = number;
     this.updateControls();
   }
@@ -199,7 +212,7 @@ export class PDFPreview {
   }
 
   updatePage() {
-    if (!this.shells?.length) return;
+    if (!this.shells?.length || !this.container.clientHeight) return;
     const top = this.container.getBoundingClientRect().top;
     let closest = 1;
     for (let i = 0; i < this.shells.length; i++) {
